@@ -1,0 +1,6 @@
+# Abaikan file cache peta lokal berukuran besar
+*.graphml
+*.json
+!.gitkeep
+!.gitignore
+
