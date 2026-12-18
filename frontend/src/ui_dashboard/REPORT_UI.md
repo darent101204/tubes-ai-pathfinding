@@ -1,0 +1,44 @@
+# Laporan Teknis Modul Frontend UI Dashboard (`frontend/src/ui_dashboard`)
+
+**Proyek:** Sistem Pencarian Rute Optimal Berbasis Web (`tubes-ai-pathfinding`)  
+**Modul:** Antarmuka Kontrol, Tabel Metrik Perbandingan & Data Simulasi  
+**Komponen:** [`ControlPanel.jsx`](./ControlPanel.jsx), [`MetricsTable.jsx`](./MetricsTable.jsx), [`mockData.js`](./mockData.js), dan [`App.jsx`](../App.jsx)
+
+---
+
+## 1. Alur Pengalaman Pengguna (*UX Flow*)
+
+Antarmuka dirancang dengan prinsip **Cartographic Clean / Minimalist Tactical Interface** agar pengguna dapat langsung membaca jaringan jalan, mengeksekusi perbandingan 5 algoritma, dan membedah metriknya tanpa distraksi visual:
+
+1. **Inisialisasi & Deteksi Sumber Data Otomatis**  
+   Saat aplikasi dibuka di [`App.jsx`](../App.jsx), frontend mencoba memuat graf dari `GET /api/graph` (dengan fallback `GET /api/health` untuk mengecek ketersediaan backend FastAPI). Jika backend belum aktif, sistem langsung berjalan pada mode simulasi lokal menggunakan `MOCK_GRAPH` dari [`mockData.js`](./mockData.js) serta menampilkannya secara transparan melalui indikator status (`Mode Demo` vs `Backend Live`).
+2. **Konfigurasi Rute & Simulasi Gangguan Jalan**  
+   Pengguna dapat memilih salah satu dari **3 Preset Skenario Uji Cepat** atau mengonfigurasi rute secara manual melalui *segmented control* mode klik peta:
+   - **`Pilih Start` & `Pilih Goal`**: Klik di area peta mana pun untuk melakukan *nearest-node snapping* ke simpul jalan terdekat; ringkasan nama jalan, ID simpul, serta koordinat `tabular-nums` langsung diperbarui di sidebar.
+   - **`Set Macet (×5)` & `Tutup Jalan`**: Klik langsung ruas jalan di peta untuk menandai/melepas bobot kemacetan (`×5`) atau penutupan jalan secara interaktif.
+   - **Seleksi Algoritma (Single-Select)**: Pengguna memilih 1 algoritma aktif (`BFS`, `DFS`, `UCS`, `Greedy Best-First`, atau `A*`) serta mengatur kecepatan animasi (`1–100%`).
+3. **Eksekusi & Inspeksi Interaktif Lintas Algoritma**  
+   Menekan **`Jalankan Pencarian`** mengirimkan payload ke `POST /api/solve` (atau menjalankan `solveMockGraph()` di mode demo). Hasil seluruh algoritma muncul di [`MetricsTable.jsx`](./MetricsTable.jsx) dengan penyorotan otomatis metrik terbaik (waktu tercepat, simpul tersedikit, dan *cost* termurah). Mengklik baris algoritma mana pun pada tabel langsung menyorot dan memutar ulang animasi eksplorasi (`visited_edges`) serta rute optimal (`path_coords`) di peta.
+
+---
+
+## 2. Arsitektur Tata Letak & Desain Antarmuka
+
+- **Full-Viewport Split Layout (`h-screen w-screen overflow-hidden`)**:
+  - **Sidebar Taktis Kiri (`400px–430px` pada desktop)**: menampung header status, [`ControlPanel.jsx`](./ControlPanel.jsx), dan [`MetricsTable.jsx`](./MetricsTable.jsx) dengan batas pemisah `1px solid` bernada slate netral (`#e2e8f0`) dan scrollbar tipis.
+  - **Viewport Peta Penuh (Kanan)**: [`MapCanvas.jsx`](../map_view/MapCanvas.jsx) memenuhi sisa layar secara penuh sehingga animasi graf jalan tetap lega.
+- **Tipografi & Hierarki Visual**:
+  - Seluruh nilai numerik (koordinat, `execution_time_ms`, `nodes_explored`, `total_distance_m`, `total_cost`) memakai `tabular-nums` agar kolom angka sejajar vertikal.
+  - Konsistensi kode warna semantik antara kontrol UI dan elemen peta: Hijau Emerald (`Start`), Merah Tua (`Goal`), Amber `#f59e0b` (`Macet ×5`), Merah Putus-putus `#ef4444` (`Tutup Jalan`), dan Biru Elektrik `#2563eb` (`Rute Optimal`).
+
+---
+
+## 3. Rancangan Pengujian 3 Skenario Wajib
+
+Setiap skenario tersedia sebagai tombol cepat di `ControlPanel.jsx` dan didefinisikan pada `MOCK_SCENARIOS` di [`mockData.js`](./mockData.js):
+
+| Skenario | Titik Asal → Tujuan | Kondisi Ruas Jalan | Tujuan Pengujian & Perilaku yang Diharapkan |
+| :--- | :--- | :--- | :--- |
+| **1. Rute Jarak Dekat** | `1029384` (ITENAS / PHH Mustofa) → `1029390` (Lapangan Gasibu) | Jalan normal tanpa macet dan tanpa blokir | Menguji fungsionalitas dasar *pathfinding* jarak pendek (~1.9 km). **A\*** harus mengeksplorasi lebih sedikit simpul dibanding **BFS**/**UCS** sambil menemukan *cost* optimal yang sama. |
+| **2. Rute Jauh Berhalangan** | `1029384` (ITENAS) → `5847392` (Alun-Alun Bandung) | 2 ruas macet `×5` (`1029388–1029390`, `1029397–1029401`) + 1 ruas ditutup (`1029393–1029397`) | Menguji kepekaan terhadap bobot biaya. **UCS** dan **A\*** wajib memutar menghindari ruas macet `×5` untuk menekan `total_cost`, sedangkan **BFS** (yang mengabaikan bobot) dan **DFS** akan menghasilkan `total_cost` jauh lebih besar. |
+| **3. Simulasi Ditutup / Macet** | `1029384` (ITENAS) → `1029393` (Gedung Sate) | 3 ruas koridor utara ditutup + 2 ruas alternatif selatan macet `×5` | Menguji ketangguhan graf saat koridor utama terputus. Seluruh algoritma yang terhubung wajib menemukan jalur memutar melalui koridor selatan; jika pengguna menutup sisa jalur penghubung di peta, sistem harus menampilkan status **`Not Found`** (`found: false`) tanpa error UI. |
