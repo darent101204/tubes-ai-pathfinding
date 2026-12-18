@@ -20,6 +20,9 @@ Antarmuka dirancang dengan prinsip **Cartographic Clean / Minimalist Tactical In
 3. **Eksekusi & Inspeksi Interaktif Lintas Algoritma**  
    Menekan **`Jalankan Pencarian`** mengirimkan payload ke `POST /api/solve` (atau menjalankan `solveMockGraph()` di mode demo). Hasil seluruh algoritma muncul di [`MetricsTable.jsx`](./MetricsTable.jsx) dengan penyorotan otomatis metrik terbaik (waktu tercepat, simpul tersedikit, dan *cost* termurah). Mengklik baris algoritma mana pun pada tabel langsung menyorot dan memutar ulang animasi eksplorasi (`visited_edges`) serta rute optimal (`path_coords`) di peta.
 
+4. **Perbandingan Lintas Algoritma & Grafik Performa**
+   Tombol **`Bandingkan`** menjalankan kelima algoritma sekaligus. Hasilnya tampil di tabel dan di [`PerformanceCharts.jsx`](./PerformanceCharts.jsx): grafik batang horizontal (HTML/CSS murni, tanpa pustaka tambahan) dengan tab metrik *Waktu*, *Simpul*, dan *Cost*; batang biru menandai nilai terbaik. Klik batang memutar ulang animasi algoritma tersebut di peta.
+
 ---
 
 ## 2. Arsitektur Tata Letak & Desain Antarmuka

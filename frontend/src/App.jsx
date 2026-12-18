@@ -5,7 +5,9 @@ import MapCanvas from './map_view/MapCanvas';
 import ControlPanel from './ui_dashboard/ControlPanel';
 import LandingPage from './ui_dashboard/LandingPage';
 import MetricsTable from './ui_dashboard/MetricsTable';
+import PerformanceCharts from './ui_dashboard/PerformanceCharts';
 import {
+  ALGORITHM_OPTIONS,
   MOCK_GRAPH,
   MOCK_SCENARIOS,
   MOCK_SOLVE_RESPONSE,
@@ -164,6 +166,9 @@ export default function App() {
 
       const pickPreferredAlgo = (resultsList) => {
         if (!Array.isArray(resultsList) || resultsList.length === 0) return null;
+        // Pertahankan algoritma yang dipilih pengguna (mis. saat "Bandingkan" semua)
+        const chosen = selectedAlgorithms[0];
+        if (chosen && resultsList.some((r) => r.algorithm === chosen)) return chosen;
         if (algorithms.includes('astar')) return 'astar';
         return resultsList[0].algorithm;
       };
@@ -280,6 +285,12 @@ export default function App() {
     },
     [executeSolve, selectedAlgorithms]
   );
+
+  // Jalankan kelima algoritma sekaligus; algoritma terpilih tetap menjadi yang dianimasikan
+  const handleCompareAll = useCallback(() => {
+    const allAlgos = ALGORITHM_OPTIONS.map((a) => a.id);
+    executeSolve({ algorithms: allAlgos });
+  }, [executeSolve]);
 
   const handleReset = useCallback(() => {
     setActiveScenarioId(null);
@@ -412,11 +423,18 @@ export default function App() {
             animationSpeed={animationSpeed}
             onChangeAnimationSpeed={setAnimationSpeed}
             onRunSearch={() => executeSolve({})}
+            onCompareAll={handleCompareAll}
             onReset={handleReset}
             isSolving={isSolving}
           />
 
           <MetricsTable
+            results={resultsList}
+            activeAlgorithm={activeAlgorithm}
+            onSelectAlgorithm={handleSelectResultRow}
+          />
+
+          <PerformanceCharts
             results={resultsList}
             activeAlgorithm={activeAlgorithm}
             onSelectAlgorithm={handleSelectResultRow}
