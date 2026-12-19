@@ -14,10 +14,10 @@ import {
 } from 'react-leaflet';
 import PathAnimator from './PathAnimator';
 
-const DEFAULT_CENTER = [-6.908, 107.612]; // Pusat Kota Bandung
-const DEFAULT_ZOOM = 13;
+const DEFAULT_CENTER = [-2.2, 117.5]; // Pusat Kepulauan Indonesia
+const DEFAULT_ZOOM = 5;
 const EARTH_RADIUS_M = 6371000;
-const MAX_RECOMMENDED_SNAP_M = 2000;
+const MAX_RECOMMENDED_SNAP_M = 160000;
 
 const BASEMAPS = {
   light: {
@@ -77,6 +77,14 @@ const ALGO_LABELS = {
   ucs: 'UCS',
   greedy: 'Greedy',
   astar: 'A*',
+};
+
+const ALGO_ROUTE_STYLES = {
+  astar: { label: 'A*', color: '#2563eb', darkColor: '#60a5fa', dashArray: null, weight: 4.5 },
+  ucs: { label: 'UCS', color: '#059669', darkColor: '#34d399', dashArray: '10 5', weight: 3.8 },
+  greedy: { label: 'Greedy', color: '#d97706', darkColor: '#fbbf24', dashArray: '7 6', weight: 3.6 },
+  bfs: { label: 'BFS', color: '#0891b2', darkColor: '#22d3ee', dashArray: '4 5', weight: 3.6 },
+  dfs: { label: 'DFS', color: '#e11d48', darkColor: '#fb7185', dashArray: '10 4 2 4', weight: 3.4 },
 };
 
 /**
@@ -164,7 +172,12 @@ function normalizeGraphData(graphData) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
 
     if (!nodesById[id]) {
-      const nodeObj = { id, lat, lon };
+      const nodeObj = {
+        id,
+        lat,
+        lon,
+        name: (!Array.isArray(rawNode) && rawNode.name) || '',
+      };
       nodesById[id] = nodeObj;
       coordsById[id] = [lat, lon];
       nodesList.push(nodeObj);
@@ -335,6 +348,168 @@ function findNearestNode(lat, lon, nodesList) {
 }
 
 /**
+ * Snap akurat untuk titik Start / Goal:
+ * 1. Memproyeksikan klik `[lat, lon]` secara ortogonal ke garis tengah ruas jalan terdekat (`displayEdges`).
+ * 2. Jika dekat simpul persimpangan (`<= 38 m`), mengunci ke simpul tersebut.
+ * 3. Jika berada di tengah ruas jalan (`<= 280 m`), mengembalikan titik proyeksi persis pada ruas
+ *    jalan (`snapEdge`) sehingga pin dan rute berawal/berakhir akurat di titik yang diklik.
+ */
+function findAccurateSnapTarget(lat, lon, normalizedGraph, mode = 'start', zoom = 5) {
+  const nodesList = normalizedGraph?.nodesList || [];
+  const displayEdges = normalizedGraph?.displayEdges || [];
+  const nodesById = normalizedGraph?.nodesById || {};
+
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  const metersPerPx = (40075016.686 * cosLat) / Math.pow(2, (zoom || 5) + 8);
+  const nodeMagnetM = Math.max(40, Math.min(90000, metersPerPx * 18));
+
+  const nearestNode = findNearestNode(lat, lon, nodesList);
+  if (nearestNode && nearestNode.distance_m <= nodeMagnetM) {
+    return {
+      kind: 'node',
+      id: nearestNode.id,
+      lat: nearestNode.lat,
+      lon: nearestNode.lon,
+      name: nearestNode.name || '',
+      distance_m: nearestNode.distance_m,
+      cursorLat: lat,
+      cursorLon: lon,
+      snapEdge: null,
+    };
+  }
+
+  const mPerDegLat = 110540;
+  const mPerDegLon = 111320 * Math.max(0.2, cosLat);
+  const maxRoadDistM = Math.max(280, Math.min(120000, metersPerPx * 24));
+  const padLat = maxRoadDistM / mPerDegLat;
+  const padLon = maxRoadDistM / mPerDegLon;
+
+  const px = lon * mPerDegLon;
+  const py = lat * mPerDegLat;
+
+  let bestProj = null;
+
+  for (let i = 0; i < displayEdges.length; i += 1) {
+    const edge = displayEdges[i];
+    if (
+      lat < edge.minLat - padLat ||
+      lat > edge.maxLat + padLat ||
+      lon < edge.minLon - padLon ||
+      lon > edge.maxLon + padLon
+    ) {
+      continue;
+    }
+
+    const pts = edge.coords;
+    for (let j = 0; j < pts.length - 1; j += 1) {
+      const [lat1, lon1] = pts[j];
+      const [lat2, lon2] = pts[j + 1];
+      const ax = lon1 * mPerDegLon;
+      const ay = lat1 * mPerDegLat;
+      const bx = lon2 * mPerDegLon;
+      const by = lat2 * mPerDegLat;
+
+      const abx = bx - ax;
+      const aby = by - ay;
+      const abLenSq = abx * abx + aby * aby;
+
+      let t = 0;
+      if (abLenSq > 1e-9) {
+        t = ((px - ax) * abx + (py - ay) * aby) / abLenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+      }
+
+      const cx = ax + t * abx;
+      const cy = ay + t * aby;
+      const distM = Math.hypot(px - cx, py - cy);
+
+      if (distM <= maxRoadDistM && (!bestProj || distM < bestProj.distM)) {
+        bestProj = {
+          edge,
+          segIdx: j,
+          t,
+          lat: lat1 + t * (lat2 - lat1),
+          lon: lon1 + t * (lon2 - lon1),
+          distM,
+        };
+      }
+    }
+  }
+
+  if (bestProj) {
+    const uNode = nodesById[bestProj.edge.u];
+    const vNode = nodesById[bestProj.edge.v];
+    const distU = uNode
+      ? haversineDistanceM(bestProj.lat, bestProj.lon, uNode.lat, uNode.lon)
+      : Infinity;
+    const distV = vNode
+      ? haversineDistanceM(bestProj.lat, bestProj.lon, vNode.lat, vNode.lon)
+      : Infinity;
+
+    if (distU <= 28 && uNode) {
+      return {
+        kind: 'node',
+        id: uNode.id,
+        lat: uNode.lat,
+        lon: uNode.lon,
+        name: bestProj.edge.name || '',
+        distance_m: haversineDistanceM(lat, lon, uNode.lat, uNode.lon),
+        cursorLat: lat,
+        cursorLon: lon,
+        snapEdge: null,
+      };
+    }
+    if (distV <= 28 && vNode) {
+      return {
+        kind: 'node',
+        id: vNode.id,
+        lat: vNode.lat,
+        lon: vNode.lon,
+        name: bestProj.edge.name || '',
+        distance_m: haversineDistanceM(lat, lon, vNode.lat, vNode.lon),
+        cursorLat: lat,
+        cursorLon: lon,
+        snapEdge: null,
+      };
+    }
+
+    return {
+      kind: 'road_point',
+      id: `snap_${mode}_${Date.now().toString(36)}`,
+      lat: bestProj.lat,
+      lon: bestProj.lon,
+      name: bestProj.edge.name || 'Koridor Nasional Indonesia',
+      distance_m: bestProj.distM,
+      cursorLat: lat,
+      cursorLon: lon,
+      snapEdge: {
+        u: bestProj.edge.u,
+        v: bestProj.edge.v,
+        edgeKey: bestProj.edge.key,
+        segIdx: bestProj.segIdx,
+        t: bestProj.t,
+        lat: bestProj.lat,
+        lon: bestProj.lon,
+      },
+    };
+  }
+
+  if (!nearestNode) return null;
+  return {
+    kind: 'node',
+    id: nearestNode.id,
+    lat: nearestNode.lat,
+    lon: nearestNode.lon,
+    name: nearestNode.name || '',
+    distance_m: nearestNode.distance_m,
+    cursorLat: lat,
+    cursorLon: lon,
+    snapEdge: null,
+  };
+}
+
+/**
  * Mencari ruas jalan (edge) terdekat dari koordinat kursor `[lat, lon]`
  * dalam toleransi meter yang disesuaikan dengan zoom level peta.
  */
@@ -342,8 +517,8 @@ function findNearestEdge(lat, lon, displayEdges, zoom) {
   if (!displayEdges || displayEdges.length === 0) return null;
 
   const cosLat = Math.cos((lat * Math.PI) / 180);
-  const metersPerPx = (40075016.686 * cosLat) / Math.pow(2, (zoom || 14) + 8);
-  const toleranceM = Math.min(220, Math.max(18, metersPerPx * 16));
+  const metersPerPx = (40075016.686 * cosLat) / Math.pow(2, (zoom || 5) + 8);
+  const toleranceM = Math.min(110000, Math.max(24, metersPerPx * 16));
 
   const padLat = toleranceM / 110540;
   const padLon = toleranceM / (111320 * Math.max(0.2, cosLat));
@@ -434,18 +609,18 @@ function createEndpointIcon(kind, isDark) {
          <circle cx="14" cy="14" r="7.5" fill="#10b981" stroke="${ringStroke}" stroke-width="2.5"/>
          <circle cx="14" cy="14" r="2.2" fill="#ffffff"/>
        </svg>`
-    : `<svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;filter:drop-shadow(0 2px 5px rgba(15,23,42,0.32));">
-         <rect x="4.5" y="4.5" width="19" height="19" rx="4.5" fill="#dc2626" fill-opacity="0.16"/>
-         <rect x="6.5" y="6.5" width="15" height="15" rx="3" fill="#dc2626" stroke="${ringStroke}" stroke-width="2.25"/>
-         <circle cx="14" cy="14" r="2.6" fill="#ffffff"/>
+    : `<svg width="34" height="42" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;filter:drop-shadow(0 3px 6px rgba(15,23,42,0.34));">
+         <ellipse cx="17" cy="37.2" rx="5.5" ry="2.2" fill="rgba(15,23,42,0.26)"/>
+         <path d="M17 3C10.37 3 5 8.37 5 15C5 23.6 15.2 33.4 16.35 34.48C16.72 34.82 17.28 34.82 17.65 34.48C18.8 33.4 29 23.6 29 15C29 8.37 23.63 3 17 3Z" fill="#EA4335" stroke="${ringStroke}" stroke-width="1.8"/>
+         <circle cx="17" cy="15" r="4.6" fill="#ffffff"/>
        </svg>`;
 
   return L.divIcon({
     className: 'carto-custom-marker',
     html: svg,
-    iconSize: [28, 28],
-    iconAnchor: [14, 14],
-    tooltipAnchor: [0, -14],
+    iconSize: isStart ? [28, 28] : [34, 42],
+    iconAnchor: isStart ? [14, 14] : [17, 36],
+    tooltipAnchor: isStart ? [0, -16] : [0, -34],
   });
 }
 
@@ -453,7 +628,7 @@ function createEndpointIcon(kind, isDark) {
  * Layer jaringan jalan normal berbasis Leaflet Canvas renderer agar tetap
  * responsif 60fps meskipun graf memiliki belasan ribu ruas jalan.
  */
-function RoadNetworkCanvasLayer({ displayEdges, isDark }) {
+function RoadNetworkCanvasLayer({ displayEdges, nodesList, showIntersections, isDark }) {
   const map = useMap();
 
   useEffect(() => {
@@ -483,13 +658,32 @@ function RoadNetworkCanvasLayer({ displayEdges, isDark }) {
       interactive: false,
     }).addTo(map);
 
+    const nodeMarkers = [];
+    if (Array.isArray(nodesList)) {
+      for (let i = 0; i < nodesList.length; i += 1) {
+        const n = nodesList[i];
+        const dot = L.circleMarker([n.lat, n.lon], {
+          pane: 'road-network-pane',
+          renderer,
+          radius: showIntersections ? 3.8 : 2.1,
+          color: isDark ? '#e2e8f0' : '#0f172a',
+          weight: showIntersections ? 1.3 : 1,
+          fillColor: isDark ? '#38bdf8' : '#ffffff',
+          fillOpacity: showIntersections ? 0.92 : 0.72,
+          interactive: false,
+        }).addTo(map);
+        nodeMarkers.push(dot);
+      }
+    }
+
     return () => {
+      nodeMarkers.forEach((m) => map.removeLayer(m));
       map.removeLayer(networkLine);
       if (map.hasLayer(renderer)) {
         map.removeLayer(renderer);
       }
     };
-  }, [map, displayEdges, isDark]);
+  }, [map, displayEdges, nodesList, showIntersections, isDark]);
 
   return null;
 }
@@ -508,6 +702,7 @@ function MapInteractionController({
   onToggleTrafficEdge,
   onToggleBlockedEdge,
   onHoverEdgeChange,
+  onHoverSnapChange,
   onSnapFeedback,
   fitTriggerRef,
   activePathCoords,
@@ -525,6 +720,7 @@ function MapInteractionController({
     onToggleTrafficEdge,
     onToggleBlockedEdge,
     onHoverEdgeChange,
+    onHoverSnapChange,
     onSnapFeedback,
   });
 
@@ -538,6 +734,7 @@ function MapInteractionController({
     onToggleTrafficEdge,
     onToggleBlockedEdge,
     onHoverEdgeChange,
+    onHoverSnapChange,
     onSnapFeedback,
   };
 
@@ -571,7 +768,7 @@ function MapInteractionController({
       normalizedGraph.nodesList.map((n) => [n.lat, n.lon])
     );
     if (bounds.isValid()) {
-      map.fitBounds(bounds, { padding: [44, 44], maxZoom: 15 });
+      map.fitBounds(bounds, { padding: [18, 18], maxZoom: 6 });
       hasAutoFittedRef.current = true;
     }
   }, [map, normalizedGraph.nodesList]);
@@ -582,7 +779,7 @@ function MapInteractionController({
       if (activePathCoords && activePathCoords.length >= 2) {
         const routeBounds = L.latLngBounds(activePathCoords);
         if (routeBounds.isValid()) {
-          map.fitBounds(routeBounds, { padding: [56, 56], maxZoom: 16 });
+          map.fitBounds(routeBounds, { padding: [48, 48], maxZoom: 12 });
           return;
         }
       }
@@ -591,7 +788,7 @@ function MapInteractionController({
           normalizedGraph.nodesList.map((n) => [n.lat, n.lon])
         );
         if (graphBounds.isValid()) {
-          map.fitBounds(graphBounds, { padding: [44, 44], maxZoom: 15 });
+          map.fitBounds(graphBounds, { padding: [18, 18], maxZoom: 6 });
           return;
         }
       }
@@ -599,12 +796,15 @@ function MapInteractionController({
     };
   }, [fitTriggerRef, map, activePathCoords, normalizedGraph.nodesList]);
 
-  // Bersihkan hover edge ketika mode berpindah
+  // Bersihkan hover edge & snap preview ketika mode berpindah
   useEffect(() => {
     if (interactionMode !== 'traffic' && interactionMode !== 'blocked') {
       onHoverEdgeChange(null);
     }
-  }, [interactionMode, onHoverEdgeChange]);
+    if (interactionMode !== 'start' && interactionMode !== 'goal') {
+      onHoverSnapChange(null);
+    }
+  }, [interactionMode, onHoverEdgeChange, onHoverSnapChange]);
 
   useEffect(
     () => () => {
@@ -621,19 +821,28 @@ function MapInteractionController({
         interactionMode: mode,
         normalizedGraph: graph,
         onHoverEdgeChange: setHover,
+        onHoverSnapChange: setHoverSnap,
       } = latestRef.current;
 
-      if (mode !== 'traffic' && mode !== 'blocked') {
-        return;
-      }
       const { lat, lng } = event.latlng;
       if (hoverRafRef.current !== null) {
         cancelAnimationFrame(hoverRafRef.current);
       }
-      hoverRafRef.current = requestAnimationFrame(() => {
-        const edge = findNearestEdge(lat, lng, graph.displayEdges, map.getZoom());
-        setHover(edge);
-      });
+
+      if (mode === 'traffic' || mode === 'blocked') {
+        hoverRafRef.current = requestAnimationFrame(() => {
+          const edge = findNearestEdge(lat, lng, graph.displayEdges, map.getZoom());
+          setHover(edge);
+        });
+        return;
+      }
+
+      if (mode === 'start' || mode === 'goal') {
+        hoverRafRef.current = requestAnimationFrame(() => {
+          const snap = findAccurateSnapTarget(lat, lng, graph, mode, map.getZoom());
+          setHoverSnap(snap);
+        });
+      }
     },
     mouseout() {
       if (hoverRafRef.current !== null) {
@@ -641,6 +850,7 @@ function MapInteractionController({
         hoverRafRef.current = null;
       }
       latestRef.current.onHoverEdgeChange(null);
+      latestRef.current.onHoverSnapChange(null);
     },
     click(event) {
       const {
@@ -658,32 +868,44 @@ function MapInteractionController({
       const { lat, lng } = event.latlng;
 
       if (mode === 'start' || mode === 'goal') {
-        const nearest = findNearestNode(lat, lng, graph.nodesList);
-        if (!nearest) {
+        const snap = findAccurateSnapTarget(lat, lng, graph, mode, map.getZoom());
+        if (!snap) {
           pushFeedback({
             type: 'warning',
-            message: 'Graf jalan belum tersedia untuk snapping simpul.',
+            message: 'Graf jalan belum tersedia untuk snapping titik.',
           });
           return;
         }
 
+        const selectionPayload =
+          snap.kind === 'node'
+            ? snap.id
+            : {
+                id: snap.id,
+                lat: snap.lat,
+                lon: snap.lon,
+                name: snap.name,
+                snapEdge: snap.snapEdge,
+              };
+        const labelPlace = snap.name || `simpul ${formatNodeLabel(snap.id)}`;
+
         if (mode === 'start') {
-          selectStart?.(nearest.id, nearest);
+          selectStart?.(selectionPayload, snap);
           pushFeedback({
-            type: nearest.distance_m > MAX_RECOMMENDED_SNAP_M ? 'warning' : 'start',
+            type: snap.distance_m > MAX_RECOMMENDED_SNAP_M ? 'warning' : 'start',
             message:
-              nearest.distance_m > MAX_RECOMMENDED_SNAP_M
-                ? `Start snap ${formatNodeLabel(nearest.id)} (${formatDistance(nearest.distance_m)} — di luar radius ideal)`
-                : `Start: simpul ${formatNodeLabel(nearest.id)} (${formatDistance(nearest.distance_m)})`,
+              snap.distance_m > MAX_RECOMMENDED_SNAP_M
+                ? `Start snap ${labelPlace} (${formatDistance(snap.distance_m)} — di luar radius ideal)`
+                : `Start akurat di ${labelPlace} (${formatDistance(snap.distance_m)})`,
           });
         } else {
-          selectGoal?.(nearest.id, nearest);
+          selectGoal?.(selectionPayload, snap);
           pushFeedback({
-            type: nearest.distance_m > MAX_RECOMMENDED_SNAP_M ? 'warning' : 'goal',
+            type: snap.distance_m > MAX_RECOMMENDED_SNAP_M ? 'warning' : 'goal',
             message:
-              nearest.distance_m > MAX_RECOMMENDED_SNAP_M
-                ? `Goal snap ${formatNodeLabel(nearest.id)} (${formatDistance(nearest.distance_m)} — di luar radius ideal)`
-                : `Goal: simpul ${formatNodeLabel(nearest.id)} (${formatDistance(nearest.distance_m)})`,
+              snap.distance_m > MAX_RECOMMENDED_SNAP_M
+                ? `Goal snap ${labelPlace} (${formatDistance(snap.distance_m)} — di luar radius ideal)`
+                : `Goal akurat di ${labelPlace} (${formatDistance(snap.distance_m)})`,
           });
         }
         return;
@@ -731,8 +953,11 @@ function ModeIcon({ mode }) {
   if (mode === 'goal') {
     return (
       <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none">
-        <rect x="3" y="3" width="10" height="10" rx="2" fill="#dc2626" />
-        <circle cx="8" cy="8" r="2" fill="#ffffff" />
+        <path
+          d="M8 1.5C5.24 1.5 3 3.74 3 6.5C3 10.1 7.2 14.1 7.72 14.58C7.88 14.72 8.12 14.72 8.28 14.58C8.8 14.1 13 10.1 13 6.5C13 3.74 10.76 1.5 8 1.5Z"
+          fill="#EA4335"
+        />
+        <circle cx="8" cy="6.5" r="2.1" fill="#ffffff" />
       </svg>
     );
   }
@@ -799,6 +1024,10 @@ function ModeIcon({ mode }) {
  * @param {string|null} [props.activeAlgorithm=null] - Algoritma aktif yang dianimasikan
  * @param {number} [props.animationSpeed=50] - Kecepatan animasi dari slider (1-100)
  * @param {number} [props.replayToken=0] - Token inkremental untuk memutar ulang animasi
+ * @param {number} [props.hudTopLeftOffset=12] - Offset vertikal (px) HUD kiri-atas
+ * @param {number} [props.hudRightInset=12] - Inset kanan (px) agar kontrol peta tidak tertutup panel kanan
+ * @param {number} [props.hudBottomLeftOffset=12] - Offset vertikal (px) legenda kiri-bawah
+ * @param {boolean} [props.defaultLegendExpanded=false] - Status awal buka/lipat legenda peta
  */
 export default function MapCanvas({
   graphData = null,
@@ -813,13 +1042,33 @@ export default function MapCanvas({
   onToggleBlockedEdge,
   solveResults = [],
   activeAlgorithm = null,
+  onSelectAlgorithm,
   animationSpeed = 50,
   replayToken = 0,
+  hudTopLeftOffset = 12,
+  hudRightInset = 12,
+  hudBottomLeftOffset = 12,
+  defaultLegendExpanded = false,
+  theme = null,
+  onChangeTheme,
 }) {
-  const [basemapTheme, setBasemapTheme] = useState('light');
+  const [internalTheme, setInternalTheme] = useState('light');
+  const basemapTheme = theme ?? internalTheme;
+  const handleThemeChange = useCallback(
+    (nextTheme) => {
+      if (onChangeTheme) {
+        onChangeTheme(nextTheme);
+      } else {
+        setInternalTheme(nextTheme);
+      }
+    },
+    [onChangeTheme]
+  );
   const [useTileFallback, setUseTileFallback] = useState(false);
-  const [legendExpanded, setLegendExpanded] = useState(true);
+  const [legendExpanded, setLegendExpanded] = useState(defaultLegendExpanded);
+  const [showAllRoutes, setShowAllRoutes] = useState(true);
   const [hoveredEdge, setHoveredEdge] = useState(null);
+  const [hoverSnap, setHoverSnap] = useState(null);
   const [snapFeedback, setSnapFeedback] = useState(null);
   const [animState, setAnimState] = useState({
     phase: 'idle',
@@ -878,6 +1127,34 @@ export default function MapCanvas({
       ) || null
     );
   }, [resultsArray, activeAlgorithm]);
+
+  const comparisonRoutes = useMemo(() => {
+    const activeKey = String(activeResult?.algorithm || activeAlgorithm || '').toLowerCase();
+    return resultsArray
+      .filter((r) => r && r.found && Array.isArray(r.path_coords) && r.path_coords.length >= 2)
+      .filter((r) => String(r.algorithm || '').toLowerCase() !== activeKey)
+      .map((r) => {
+        const algoKey = String(r.algorithm || '').toLowerCase();
+        const style = ALGO_ROUTE_STYLES[algoKey] || {
+          label: algoKey.toUpperCase(),
+          color: '#64748b',
+          darkColor: '#94a3b8',
+          dashArray: '6 5',
+          weight: 3.4,
+        };
+        return {
+          algorithm: algoKey,
+          label: style.label,
+          color: isDark ? style.darkColor : style.color,
+          dashArray: style.dashArray,
+          weight: style.weight,
+          coords: r.path_coords,
+          distanceM: r.total_distance_m,
+          cost: r.total_cost,
+          timeMs: r.execution_time_ms,
+        };
+      });
+  }, [resultsArray, activeResult, activeAlgorithm, isDark]);
 
   const activePathCoords = useMemo(() => {
     if (!activeResult || !activeResult.found) return [];
@@ -1064,6 +1341,10 @@ export default function MapCanvas({
         .carto-cursor-pointer .leaflet-container {
           cursor: pointer !important;
         }
+        .leaflet-bottom.leaflet-right {
+          right: ${Math.max(0, hudRightInset - 12)}px !important;
+          transition: right 200ms ease;
+        }
         .leaflet-control-zoom {
           border: 1px solid ${isDark ? '#27272a' : '#e2e8f0'} !important;
           box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12) !important;
@@ -1101,6 +1382,9 @@ export default function MapCanvas({
         <MapContainer
           center={DEFAULT_CENTER}
           zoom={DEFAULT_ZOOM}
+          minZoom={4}
+          zoomSnap={0.25}
+          zoomDelta={0.5}
           zoomControl={false}
           preferCanvas
           style={{ width: '100%', height: '100%' }}
@@ -1137,6 +1421,7 @@ export default function MapCanvas({
           onToggleTrafficEdge={onToggleTrafficEdge}
           onToggleBlockedEdge={onToggleBlockedEdge}
           onHoverEdgeChange={setHoveredEdge}
+          onHoverSnapChange={setHoverSnap}
           onSnapFeedback={setSnapFeedback}
           fitTriggerRef={fitTriggerRef}
           activePathCoords={activePathCoords}
@@ -1145,10 +1430,52 @@ export default function MapCanvas({
         {/* Layer 1: Jaringan jalan normal berbasis Canvas */}
         <RoadNetworkCanvasLayer
           displayEdges={normalizedGraph.displayEdges}
+          nodesList={normalizedGraph.nodesList}
+          showIntersections={isNodePickMode}
           isDark={isDark}
         />
 
-        {/* Layer 2 & 5: Animasi eksplorasi visited_edges + Rute Optimal */}
+        {/* Layer 2A: Rute perbandingan dari seluruh algoritma lain */}
+        {showAllRoutes && comparisonRoutes.length > 0 && (
+          <Pane name="comparison-routes-pane" style={{ zIndex: 436 }}>
+            {comparisonRoutes.map((route) => (
+              <Polyline
+                key={`cmp-${route.algorithm}`}
+                positions={route.coords}
+                pathOptions={{
+                  color: route.color,
+                  weight: route.weight,
+                  opacity: isDark ? 0.85 : 0.78,
+                  dashArray: route.dashArray || undefined,
+                  lineCap: 'round',
+                  lineJoin: 'round',
+                }}
+                eventHandlers={{
+                  click: (e) => {
+                    L.DomEvent.stopPropagation(e);
+                    onSelectAlgorithm?.(route.algorithm);
+                  },
+                }}
+              >
+                <Tooltip sticky className="carto-tooltip">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <span
+                      className="inline-block w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: route.color }}
+                    />
+                    <span>Rute {route.label}</span>
+                  </div>
+                  <div className="tabular-nums opacity-85">
+                    {formatDistance(route.distanceM)} · Cost {Math.round(route.cost).toLocaleString('id-ID')}
+                  </div>
+                  <div className="text-[10px] opacity-65">Klik garis untuk memutar animasi</div>
+                </Tooltip>
+              </Polyline>
+            ))}
+          </Pane>
+        )}
+
+        {/* Layer 2B & 5: Animasi eksplorasi visited_edges + Rute Optimal Aktif + Mobil 3D */}
         <PathAnimator
           result={activeResult}
           nodeCoords={mergedNodeCoords}
@@ -1288,6 +1615,47 @@ export default function MapCanvas({
           )}
         </Pane>
 
+        {/* Layer 5: Pratinjau snap akurat saat memilih Start / Goal */}
+        {isNodePickMode && hoverSnap && (
+          <Pane name="snap-preview-pane" style={{ zIndex: 445, pointerEvents: 'none' }}>
+            <Polyline
+              positions={[
+                [hoverSnap.cursorLat, hoverSnap.cursorLon],
+                [hoverSnap.lat, hoverSnap.lon],
+              ]}
+              pathOptions={{
+                color: interactionMode === 'start' ? '#10b981' : '#dc2626',
+                weight: 1.5,
+                opacity: 0.7,
+                dashArray: '4 4',
+                interactive: false,
+              }}
+            />
+            <Marker
+              position={[hoverSnap.lat, hoverSnap.lon]}
+              icon={L.divIcon({
+                className: 'carto-custom-marker',
+                html: `<div style="width:16px;height:16px;border-radius:9999px;border:2.5px solid ${
+                  interactionMode === 'start' ? '#10b981' : '#dc2626'
+                };background:rgba(255,255,255,0.88);box-shadow:0 1px 4px rgba(15,23,42,0.3);"></div>`,
+                iconSize: [16, 16],
+                iconAnchor: [8, 8],
+              })}
+              interactive={false}
+            >
+              <Tooltip permanent direction="top" offset={[0, -10]} className="carto-tooltip">
+                <div className="font-semibold">
+                  {interactionMode === 'start' ? 'Start → ' : 'Goal → '}
+                  {hoverSnap.name || `Simpul ${formatNodeLabel(hoverSnap.id)}`}
+                </div>
+                <div className="opacity-70 tabular-nums text-[10px]">
+                  {hoverSnap.lat.toFixed(5)}, {hoverSnap.lon.toFixed(5)}
+                </div>
+              </Tooltip>
+            </Marker>
+          </Pane>
+        )}
+
         {/* Layer 6: Marker custom Start & Goal */}
         {resolvedStart && (
           <Marker
@@ -1328,7 +1696,10 @@ export default function MapCanvas({
       </div>
 
       {/* HUD Kiri-Atas: Indikator Mode Interaksi & Telemetri Animasi */}
-      <div className="pointer-events-none absolute top-3 left-3 z-[1000] flex flex-col gap-1.5 max-w-[340px]">
+      <div
+        style={{ top: `${hudTopLeftOffset}px` }}
+        className="pointer-events-none absolute left-3 z-[1000] flex flex-col gap-1.5 max-w-[340px]"
+      >
         <div
           className={`pointer-events-auto border rounded-md px-2.5 py-2 shadow-sm ${surfaceClass}`}
         >
@@ -1397,7 +1768,9 @@ export default function MapCanvas({
                 {animState.phase === 'exploring'
                   ? `${animState.visitedShown}/${animState.visitedTotal} ruas`
                   : animState.phase === 'driving'
-                  ? `Menyusuri rute ${animState.carProgress ?? 0}%`
+                  ? animState.vehicleMode === 'sea'
+                    ? `Menyeberangi laut ${animState.carProgress ?? 0}%`
+                    : `Menyusuri rute ${animState.carProgress ?? 0}%`
                   : activeResult.found
                   ? formatDistance(activeResult.total_distance_m)
                   : 'Tidak ditemukan'}
@@ -1413,8 +1786,31 @@ export default function MapCanvas({
         )}
       </div>
 
-      {/* HUD Kanan-Atas: Switcher Basemap & Tombol Fit View */}
-      <div className="pointer-events-none absolute top-3 right-3 z-[1000] flex items-center gap-1.5">
+      {/* HUD Kanan-Atas: Toggle Semua Rute, Switcher Basemap & Fit View */}
+      <div
+        style={{ right: `${hudRightInset}px` }}
+        className="pointer-events-none absolute top-3 z-[1000] flex items-center gap-1.5 transition-[right] duration-200"
+      >
+        {resultsArray.length > 1 && (
+          <button
+            type="button"
+            onClick={() => setShowAllRoutes((prev) => !prev)}
+            title="Tampilkan atau sembunyikan jalur algoritma pembanding di peta"
+            className={`pointer-events-auto border rounded-md px-2.5 py-1.5 text-[11px] font-medium shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer ${
+              showAllRoutes
+                ? 'bg-slate-900 border-slate-900 text-white'
+                : `${surfaceClass} ${isDark ? 'hover:bg-zinc-900' : 'hover:bg-slate-50'}`
+            }`}
+          >
+            <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
+            <span>
+              {showAllRoutes
+                ? `Semua Rute (${resultsArray.filter((r) => r.found).length})`
+                : '1 Rute Aktif'}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => fitTriggerRef.current?.()}
@@ -1440,7 +1836,7 @@ export default function MapCanvas({
         >
           <button
             type="button"
-            onClick={() => setBasemapTheme('light')}
+            onClick={() => handleThemeChange('light')}
             className={`px-2 py-1 rounded transition-colors cursor-pointer ${
               !isDark
                 ? 'bg-slate-900 text-white'
@@ -1451,7 +1847,7 @@ export default function MapCanvas({
           </button>
           <button
             type="button"
-            onClick={() => setBasemapTheme('dark')}
+            onClick={() => handleThemeChange('dark')}
             className={`px-2 py-1 rounded transition-colors cursor-pointer ${
               isDark
                 ? 'bg-zinc-100 text-zinc-900'
@@ -1464,7 +1860,10 @@ export default function MapCanvas({
       </div>
 
       {/* HUD Kiri-Bawah: Legenda Peta Ringkas */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-[1000] max-w-[calc(100%-72px)]">
+      <div
+        style={{ bottom: `${hudBottomLeftOffset}px` }}
+        className="pointer-events-none absolute left-3 z-[1000] max-w-[calc(100%-72px)]"
+      >
         <div
           className={`pointer-events-auto border rounded-md shadow-sm ${surfaceClass}`}
         >
@@ -1495,43 +1894,67 @@ export default function MapCanvas({
 
           {legendExpanded && (
             <div
-              className={`px-2.5 pb-2 pt-1 border-t grid grid-cols-2 sm:grid-cols-4 gap-x-3.5 gap-y-1.5 text-[11px] ${
+              className={`px-2.5 pb-2 pt-1.5 border-t space-y-2 text-[11px] ${
                 isDark ? 'border-zinc-800' : 'border-slate-100'
               }`}
             >
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white/90 shrink-0" />
-                <span>Start</span>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3.5 gap-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white/90 shrink-0" />
+                  <span>Start</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <svg className="w-3 h-3 shrink-0" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M8 1.5C5.24 1.5 3 3.74 3 6.5C3 10.1 7.2 14.1 7.72 14.58C7.88 14.72 8.12 14.72 8.28 14.58C8.8 14.1 13 10.1 13 6.5C13 3.74 10.76 1.5 8 1.5Z"
+                      fill="#EA4335"
+                    />
+                    <circle cx="8" cy="6.5" r="2.1" fill="#ffffff" />
+                  </svg>
+                  <span>Goal</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-3.5 h-0.5 bg-sky-500/70 rounded-full shrink-0" />
+                  <span>Eksplorasi</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-3.5 h-[3px] bg-amber-500 rounded-full shrink-0" />
+                  <span className="tabular-nums">Macet ×5 ({trafficRenderList.length})</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-3.5 h-0 border-t-2 border-dashed border-red-500 shrink-0" />
+                  <span className="tabular-nums">Ditutup ({blockedRenderList.length})</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`w-3.5 h-px shrink-0 ${
+                      isDark ? 'bg-slate-600' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span className={mutedTextClass}>Jaringan Jalan</span>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-[2px] bg-red-600 ring-2 ring-white/90 shrink-0" />
-                <span>Goal</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-3.5 h-0.5 bg-blue-600 rounded-full shrink-0" />
-                <span>Rute Optimal</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-3.5 h-0.5 bg-sky-500/70 rounded-full shrink-0" />
-                <span>Eksplorasi</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-3.5 h-[3px] bg-amber-500 rounded-full shrink-0" />
-                <span className="tabular-nums">Macet ×5 ({trafficRenderList.length})</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span
-                  className="w-3.5 h-0 border-t-2 border-dashed border-red-500 shrink-0"
-                />
-                <span className="tabular-nums">Ditutup ({blockedRenderList.length})</span>
-              </div>
-              <div className="flex items-center gap-1.5 col-span-2">
-                <span
-                  className={`w-3.5 h-px shrink-0 ${
-                    isDark ? 'bg-slate-600' : 'bg-slate-400'
-                  }`}
-                />
-                <span className={mutedTextClass}>Jaringan Jalan</span>
+
+              <div
+                className={`pt-1.5 border-t flex flex-wrap items-center gap-x-3 gap-y-1 ${
+                  isDark ? 'border-zinc-800' : 'border-slate-100'
+                }`}
+              >
+                <span className={`text-[10px] font-semibold uppercase tracking-wider ${mutedTextClass}`}>
+                  Rute Algoritma:
+                </span>
+                {Object.entries(ALGO_ROUTE_STYLES).map(([id, style]) => (
+                  <div key={id} className="flex items-center gap-1.5">
+                    <span
+                      className="w-4 h-0 border-t-[3px] shrink-0"
+                      style={{
+                        borderColor: isDark ? style.darkColor : style.color,
+                        borderStyle: style.dashArray ? 'dashed' : 'solid',
+                      }}
+                    />
+                    <span className="font-medium">{style.label}</span>
+                  </div>
+                ))}
               </div>
             </div>
           )}

@@ -13,20 +13,20 @@ Antarmuka dirancang dengan prinsip **Cartographic Clean / Minimalist Tactical In
 1. **Inisialisasi & Deteksi Sumber Data Otomatis**  
    Saat aplikasi dibuka di [`App.jsx`](../App.jsx), frontend mencoba memuat graf dari `GET /api/graph` (dengan fallback `GET /api/health` untuk mengecek ketersediaan backend FastAPI). Jika backend belum aktif, sistem langsung berjalan pada mode simulasi lokal menggunakan `MOCK_GRAPH` dari [`mockData.js`](./mockData.js) serta menampilkannya secara transparan melalui indikator status (`Mode Demo` vs `Backend Live`).
 2. **Konfigurasi Rute & Simulasi Gangguan Jalan**  
-   Pengguna dapat memilih salah satu dari **3 Preset Skenario Uji Cepat** atau mengonfigurasi rute secara manual melalui *segmented control* mode klik peta:
-   - **`Pilih Start` & `Pilih Goal`**: Klik di area peta mana pun untuk melakukan *nearest-node snapping* ke simpul jalan terdekat; ringkasan nama jalan, ID simpul, serta koordinat `tabular-nums` langsung diperbarui di sidebar.
-   - **`Set Macet (×5)` & `Tutup Jalan`**: Klik langsung ruas jalan di peta untuk menandai/melepas bobot kemacetan (`×5`) atau penutupan jalan secara interaktif.
-   - **Seleksi Algoritma (Single-Select)**: Pengguna memilih 1 algoritma aktif (`BFS`, `DFS`, `UCS`, `Greedy Best-First`, atau `A*`) serta mengatur kecepatan animasi (`1–100%`).
-3. **Eksekusi & Inspeksi Interaktif Lintas Algoritma**  
-   Menekan **`Jalankan Pencarian`** mengirimkan payload ke `POST /api/solve` (atau menjalankan `solveMockGraph()` di mode demo). Hasil seluruh algoritma muncul di [`MetricsTable.jsx`](./MetricsTable.jsx) dengan penyorotan otomatis metrik terbaik (waktu tercepat, simpul tersedikit, dan *cost* termurah). Mengklik baris algoritma mana pun pada tabel langsung menyorot dan memutar ulang animasi eksplorasi (`visited_edges`) serta rute optimal (`path_coords`) di peta.
+   Pengguna dapat memilih salah satu dari **3 Preset Skenario Uji Cepat** (`Dekat`, `Berhalangan`, `Blokir / Macet`) pada panel kiri atau mengonfigurasi rute secara manual melalui grid **Interaksi Peta**:
+   - **`Geser`, `Start` & `Goal`**: Mode `Geser` membebaskan navigasi peta tanpa klik simpul, sedangkan `Start` / `Goal` menampilkan titik persimpangan dan pratinjau *snap* akurat sepanjang kurva jalan (`findAccurateSnapTarget`); kartu ringkasan **Titik Rute** langsung memperbarui nama jalan serta koordinat `tabular-nums`.
+   - **`Macet` (`×5`) & `Blokir`**: Klik langsung ruas jalan di peta untuk menandai/melepas bobot kemacetan (`×5`) atau penutupan jalan secara interaktif (disertai badge jumlah pada ikon).
+   - **Seleksi Algoritma Fokus (Single-Select) & Perbandingan Semua Rute**: Pengguna memilih 1 algoritma fokus (`BFS`, `DFS`, `UCS`, `Greedy`, atau `A*`) untuk dianimasikan bersama kecepatan animasi (`5–100%`).
+3. **Eksekusi & Inspeksi Seluruh Rute Algoritma**  
+   Menekan **`Jalankan Pencarian`** mengirimkan seluruh 5 algoritma ke `POST /api/solve` (atau menjalankan `solveMockGraph()` di mode demo). Seluruh rute yang ditemukan digambar bersamaan pada peta dengan warna berbeda (bisa ditoggle lewat tombol **`Semua Rute`** di peta), sementara kartu **Metrik Kinerja & Rute** menampilkan detail algoritma aktif sekaligus daftar 5 algoritma yang dapat diklik untuk memindahkan sorotan animasi dan mobil 3D (`/models/car.glb`).
 
 ---
 
 ## 2. Arsitektur Tata Letak & Desain Antarmuka
 
-- **Full-Viewport Split Layout (`h-screen w-screen overflow-hidden`)**:
-  - **Sidebar Taktis Kiri (`400px–430px` pada desktop)**: menampung header status, [`ControlPanel.jsx`](./ControlPanel.jsx), dan [`MetricsTable.jsx`](./MetricsTable.jsx) dengan batas pemisah `1px solid` bernada slate netral (`#e2e8f0`) dan scrollbar tipis.
-  - **Viewport Peta Penuh (Kanan)**: [`MapCanvas.jsx`](../map_view/MapCanvas.jsx) memenuhi sisa layar secara penuh sehingga animasi graf jalan tetap lega.
+- **Split Layout Kiri-Kanan dengan Kartu UI Modern (`h-screen w-screen overflow-hidden`)**:
+  - **Panel Kontrol Kiri (`376px–396px` pada desktop)**: Memuat header status (`← pathfinder`, `Mode Demo`/`Backend Live`) serta kartu-kartu bersih (`rounded-2xl`, batas `1px solid` netral) untuk [`ControlPanel.jsx`](./ControlPanel.jsx) dan [`MetricsTable.jsx`](./MetricsTable.jsx).
+  - **Viewport Peta Penuh (Kanan)**: [`MapCanvas.jsx`](../map_view/MapCanvas.jsx) mengisi sisa layar agar rute seluruh algoritma dan animasi kendaraan 3D terlihat jelas.
 - **Tipografi & Hierarki Visual**:
   - Seluruh nilai numerik (koordinat, `execution_time_ms`, `nodes_explored`, `total_distance_m`, `total_cost`) memakai `tabular-nums` agar kolom angka sejajar vertikal.
   - Konsistensi kode warna semantik antara kontrol UI dan elemen peta: Hijau Emerald (`Start`), Merah Tua (`Goal`), Amber `#f59e0b` (`Macet ×5`), Merah Putus-putus `#ef4444` (`Tutup Jalan`), dan Biru Elektrik `#2563eb` (`Rute Optimal`).
