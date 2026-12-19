@@ -20,6 +20,9 @@ Antarmuka dirancang dengan prinsip **Cartographic Clean / Minimalist Tactical In
 3. **Eksekusi & Inspeksi Seluruh Rute Algoritma**  
    Menekan **`Jalankan Pencarian`** mengirimkan seluruh 5 algoritma ke `POST /api/solve` (atau menjalankan `solveMockGraph()` di mode demo). Seluruh rute yang ditemukan digambar bersamaan pada peta dengan warna berbeda (bisa ditoggle lewat tombol **`Semua Rute`** di peta), sementara kartu **Metrik Kinerja & Rute** menampilkan detail algoritma aktif sekaligus daftar 5 algoritma yang dapat diklik untuk memindahkan sorotan animasi dan mobil 3D (`/models/car.glb`).
 
+4. **Perbandingan Lintas Algoritma & Grafik Performa**
+   Tombol **`Bandingkan`** menjalankan kelima algoritma sekaligus. Hasilnya tampil di tabel dan di [`PerformanceCharts.jsx`](./PerformanceCharts.jsx): grafik batang horizontal (HTML/CSS murni, tanpa pustaka tambahan) dengan tab metrik *Waktu*, *Simpul*, dan *Cost*; batang biru menandai nilai terbaik. Klik batang memutar ulang animasi algoritma tersebut di peta.
+
 ---
 
 ## 2. Arsitektur Tata Letak & Desain Antarmuka

@@ -5,6 +5,7 @@ import MapCanvas from './map_view/MapCanvas';
 import ControlPanel from './ui_dashboard/ControlPanel';
 import LandingPage from './ui_dashboard/LandingPage';
 import {
+  ALGORITHM_OPTIONS,
   MOCK_GRAPH,
   MOCK_SCENARIOS,
   solveMockGraph,
@@ -316,6 +317,12 @@ export default function App() {
     [selectedAlgorithms]
   );
 
+  // Jalankan kelima algoritma sekaligus; algoritma terpilih tetap menjadi yang dianimasikan
+  const handleCompareAll = useCallback(() => {
+    const allAlgos = ALGORITHM_OPTIONS.map((a) => a.id);
+    executeSolve({ algorithms: allAlgos });
+  }, [executeSolve]);
+
   const handleReset = useCallback(() => {
     setActiveScenarioId(null);
     setTrafficEdges([]);
@@ -499,12 +506,19 @@ export default function App() {
             animationSpeed={animationSpeed}
             onChangeAnimationSpeed={setAnimationSpeed}
             onRunSearch={() => executeSolve({})}
+            onCompareAll={handleCompareAll}
             onReset={handleReset}
             isSolving={isSolving}
             results={resultsList}
             activeAlgorithm={activeAlgorithm}
             onSelectResultRow={handleSelectResultRow}
             isDark={isDark}
+          />
+
+          <PerformanceCharts
+            results={resultsList}
+            activeAlgorithm={activeAlgorithm}
+            onSelectAlgorithm={handleSelectResultRow}
           />
         </div>
       </aside>

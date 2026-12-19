@@ -125,6 +125,7 @@ export default function ControlPanel({
   animationSpeed = 50,
   onChangeAnimationSpeed,
   onRunSearch,
+  onCompareAll,
   onReset,
   isSolving = false,
   results = [],
@@ -411,6 +412,21 @@ export default function ControlPanel({
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             <span>{isSolving ? 'Menghitung Rute...' : 'Jalankan Pencarian'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canRun || !onCompareAll}
+            onClick={onCompareAll}
+            title="Jalankan kelima algoritma sekaligus untuk dibandingkan"
+            className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border text-xs font-medium transition-colors ${
+              canRun && onCompareAll
+                ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer'
+                : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>Bandingkan</span>
           </button>
 
           <button
