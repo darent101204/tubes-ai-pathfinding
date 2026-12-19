@@ -28,21 +28,24 @@ Jaringan jalan Kota Bandung memiliki sekitar ~13.000 simpul dan ~29.000 ruas jal
 
 | Layer / Pane | `zIndex` | Teknologi Rendering | Fungsi Visual |
 | :--- | :---: | :--- | :--- |
-| `road-network-pane` | `410` | Satu `L.polyline` multi-segmen di `L.canvas()` | Jaringan jalan normal berwarna slate netral |
+| `road-network-pane` | `410` | Satu `L.polyline` multi-segmen di `L.canvas()` | Jaringan jalan normal berwarna slate netral (+ titik simpul saat mode Start/Goal) |
 | `visited-edges-pane` | `420` | Batch `L.polyline` bertahap di `L.canvas()` | Animasi eksplorasi `visited_edges` (cyan-slate transparan) |
 | `traffic-blocked-pane` | `430` | `<Polyline>` React-Leaflet | Ruas macet ×5 (`#f59e0b`) dan ruas ditutup (`#ef4444`, garis putus-putus) |
-| `hover-edge-pane` | `440` | `<Polyline>` tunggal dinamis | *Highlight* dan *tooltip* ruas jalan saat kursor melintas |
-| `optimal-path-pane` | `450` | Dual-stroke `L.polyline` (casing + inti) | Rute optimal (`#2563eb` dengan outline kontras) |
-| `markerPane` (bawaan) | `600` | `L.divIcon` SVG geometris custom | Penanda titik Start (lingkaran emerald) & Goal (kotak target merah) |
+| `comparison-routes-pane` | `436` | `<Polyline>` multi-algoritma interaktif | Rute pembanding untuk algoritma lain (`A*`, `UCS`, `Greedy`, `BFS`, `DFS`) |
+| `hover-edge-pane` / `snap-preview-pane` | `440`–`445` | `<Polyline>` & pratinjau titik snap | *Highlight* ruas jalan maupun target *snap* akurat saat kursor melintas |
+| `optimal-path-pane` | `450` | Dual-stroke `L.polyline` (casing + inti) | Rute aktif yang sedang difokuskan & diikuti mobil 3D |
+| `markerPane` (bawaan) | `600` | `L.divIcon` SVG geometris custom | Penanda titik Start (lingkaran emerald) & Goal (bendera merah) |
 
-Seluruh *pane* animasi (`410`, `420`, `450`) diberi `pointerEvents: 'none'` agar tidak menghalangi peristiwa klik maupun *hover* pada ruas jalan di bawahnya.
+Seluruh *pane* animasi (`410`, `420`, `450`) diberi `pointerEvents: 'none'` agar tidak menghalangi peristiwa klik maupun *hover* pada ruas jalan dan rute pembanding.
 
 ---
 
 ## 2. Mekanisme Pencarian Simpul & Ruas Terdekat (*Snapping*)
 
-### 2.1 *Nearest-Node Snapping* (Mode `'start'` dan `'goal'`)
-Ketika pengguna mengklik area peta pada mode `'start'` atau `'goal'`, sistem mencari simpul persimpangan terdekat dari koordinat klik $(\phi_c, \lambda_c)$ melalui fungsi `findNearestNode()` dengan pendekatan dua tahap:
+### 2.1 *Accurate Road & Intersection Snapping* (Mode `'start'` dan `'goal'`)
+Ketika pengguna menggerakkan kursor atau mengklik area peta pada mode `'start'` atau `'goal'`, sistem menjalankan `findAccurateSnapTarget()` dengan logika presisi dua tingkat:
+1. **Kunci ke Simpul Persimpangan Terdekat** apabila jarak klik $\le 38\text{ m}$ dari simpul nyata graf melalui `findNearestNode()`.
+2. **Proyeksi Ortogonal Tepat ke Kurva Ruas Jalan** (`displayEdges`) apabila pengguna mengklik di tengah koridor jalan panjang ($\le 280\text{ m}$), sehingga menghasilkan titik proyeksi persis pada garis tengah jalan (`snapEdge`) beserta pratinjau garis bantu dan tooltip live sebelum diklik. Pada simulasi lokal (`solveMockGraph`), ruas yang diklik dipecah sementara menjadi dua segmen ber-bobot Haversine eksak agar rute dimulai dan berakhir tepat di pin pengguna.
 
 1. **Penyaringan Cepat Equirectangular Lokal**  
    Untuk menghindari ribuan panggilan fungsi trigonometri `sin`/`cos`/`atan2` pada setiap klik, skor jarak kuadrat dihitung pada proyeksi bidang datar lokal sekitar garis lintang klik:

@@ -7,7 +7,17 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 const VISITED_PANE_NAME = 'visited-edges-pane';
 const OPTIMAL_PATH_PANE_NAME = 'optimal-path-pane';
 const CAR_MODEL_URL = '/models/car.glb';
+const SHIP_MODEL_URL = '/models/ship.glb';
 const CAR_CANVAS_PX = 120;
+const FALLBACK_CAR_SVG = `<svg width="30" height="30" viewBox="0 0 26 26" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 2px 4px rgba(15,23,42,0.35))"><rect x="4" y="8" width="18" height="10" rx="3" fill="#dc2626" stroke="#ffffff" stroke-width="1.5"/><rect x="14" y="9.5" width="4" height="7" rx="1" fill="#e2e8f0"/></svg>`;
+const FALLBACK_SHIP_SVG = `<svg width="38" height="38" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 3px 6px rgba(15,23,42,0.4))"><path d="M5 12H23L32 18L23 24H5C3.9 24 3 23.1 3 22V14C3 12.9 3.9 12 5 12Z" fill="#0284c7" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/><rect x="8" y="14.5" width="10" height="7" rx="1.2" fill="#f8fafc"/><rect x="19.5" y="15.5" width="3.5" height="5" rx="0.8" fill="#0f172a"/></svg>`;
+const ALGO_PATH_COLORS = {
+  astar: { light: '#2563eb', dark: '#60a5fa' },
+  ucs: { light: '#059669', dark: '#34d399' },
+  greedy: { light: '#d97706', dark: '#fbbf24' },
+  bfs: { light: '#0891b2', dark: '#22d3ee' },
+  dfs: { light: '#e11d48', dark: '#fb7185' },
+};
 
 /**
  * Memastikan custom Leaflet pane tersedia dengan z-index deterministik
@@ -268,7 +278,7 @@ export default function PathAnimator({
     fallbackSvg.style.alignItems = 'center';
     fallbackSvg.style.justifyContent = 'center';
     fallbackSvg.style.pointerEvents = 'none';
-    fallbackSvg.innerHTML = `<svg width="28" height="28" viewBox="0 0 26 26" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 2px 4px rgba(15,23,42,0.35))"><rect x="4" y="8" width="18" height="10" rx="3" fill="#dc2626" stroke="#ffffff" stroke-width="1.5"/><rect x="14" y="9.5" width="4" height="7" rx="1" fill="#e2e8f0"/></svg>`;
+    fallbackSvg.innerHTML = FALLBACK_CAR_SVG;
 
     const canvas = document.createElement('canvas');
     canvas.style.width = `${CAR_CANVAS_PX}px`;
@@ -297,11 +307,42 @@ export default function PathAnimator({
     let camera = null;
     let shadowTexture = null;
     let isDisposed = false;
-    let glbLoaded = false;
+    let carLoaded = false;
+    let shipLoaded = false;
+    let activeVehicleMode = 'land';
     let isVisible = false;
     let lastYaw = 0;
 
     const carPivot = new THREE.Group();
+    const shipPivot = new THREE.Group();
+    shipPivot.visible = false;
+
+    const syncActiveDisplay = () => {
+      const useShip = activeVehicleMode === 'sea';
+      const has3D = useShip ? shipLoaded : carLoaded;
+      carPivot.visible = !useShip && carLoaded;
+      shipPivot.visible = useShip && shipLoaded;
+
+      if (has3D && renderer) {
+        canvas.style.display = 'block';
+        fallbackSvg.style.display = 'none';
+        carPivot.rotation.y = lastYaw;
+        shipPivot.rotation.y = lastYaw;
+        if (isVisible && scene && camera) {
+          renderer.render(scene, camera);
+        }
+      } else {
+        canvas.style.display = 'none';
+        fallbackSvg.style.display = 'flex';
+        const nextSvg = useShip ? FALLBACK_SHIP_SVG : FALLBACK_CAR_SVG;
+        if (fallbackSvg.dataset.mode !== activeVehicleMode) {
+          fallbackSvg.innerHTML = nextSvg;
+          fallbackSvg.dataset.mode = activeVehicleMode;
+        }
+        const deg = (-lastYaw * 180) / Math.PI;
+        fallbackSvg.style.transform = `rotate(${deg}deg)`;
+      }
+    };
 
     try {
       renderer = new THREE.WebGLRenderer({
@@ -318,7 +359,7 @@ export default function PathAnimator({
 
       scene = new THREE.Scene();
       camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
-      // Sudut pandang 3/4 taktis (~63 deg) agar bentuk 3D mobil terlihat besar & jelas
+      // Sudut pandang 3/4 taktis (~63 deg) agar bentuk 3D mobil & kapal terlihat jelas
       camera.position.set(0, 6.2, 3.1);
       camera.lookAt(0, 0.45, 0);
 
@@ -334,63 +375,89 @@ export default function PathAnimator({
       scene.add(fillLight);
 
       shadowTexture = createContactShadowTexture();
-      const shadowGeo = new THREE.PlaneGeometry(3.6, 1.9);
       const shadowMat = new THREE.MeshBasicMaterial({
         map: shadowTexture,
         transparent: true,
         depthWrite: false,
       });
-      const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
-      shadowMesh.rotation.x = -Math.PI / 2;
-      shadowMesh.position.y = 0.02;
-      carPivot.add(shadowMesh);
+
+      const carShadow = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 1.9), shadowMat);
+      carShadow.rotation.x = -Math.PI / 2;
+      carShadow.position.y = 0.02;
+      carPivot.add(carShadow);
+
+      const shipShadow = new THREE.Mesh(new THREE.PlaneGeometry(3.9, 1.7), shadowMat);
+      shipShadow.rotation.x = -Math.PI / 2;
+      shipShadow.position.y = 0.02;
+      shipPivot.add(shipShadow);
 
       scene.add(carPivot);
+      scene.add(shipPivot);
 
       const loader = new GLTFLoader();
+
+      const normalizeAndAttachModel = (model, pivot, targetLength = 3.15, autoOrientX = false) => {
+        const toRemove = [];
+        model.traverse((obj) => {
+          const n = (obj.name || '').toLowerCase();
+          if (n === 'floor' || n === 'water' || n === 'ground') {
+            toRemove.push(obj);
+          }
+        });
+        toRemove.forEach((obj) => obj.removeFromParent());
+
+        model.updateMatrixWorld(true);
+        let box = new THREE.Box3().setFromObject(model);
+        let size = new THREE.Vector3();
+        box.getSize(size);
+
+        // Jika sumbu panjang model berada di Z (Bow menghadap -Z), putar -90 deg agar menghadap +X
+        if (autoOrientX && size.z > size.x * 1.15) {
+          model.rotation.y = -Math.PI / 2;
+          model.updateMatrixWorld(true);
+          box = new THREE.Box3().setFromObject(model);
+          box.getSize(size);
+        }
+
+        const center = new THREE.Vector3();
+        box.getCenter(center);
+
+        const maxDim = Math.max(size.x, size.z, 0.001);
+        const normScale = targetLength / maxDim;
+        model.scale.setScalar(normScale);
+        model.position.set(
+          -center.x * normScale,
+          -box.min.y * normScale + 0.04,
+          -center.z * normScale
+        );
+        pivot.add(model);
+      };
+
       loader.load(
         CAR_MODEL_URL,
         (gltf) => {
           if (isDisposed) return;
-          const model = gltf.scene;
-
-          // Hapus objek alas "Floor" sebelum menghitung Box3 agar ukuran mobil tidak mengecil
-          const toRemove = [];
-          model.traverse((obj) => {
-            if (obj.name && obj.name.toLowerCase() === 'floor') {
-              toRemove.push(obj);
-            }
-          });
-          toRemove.forEach((obj) => obj.removeFromParent());
-
-          model.updateMatrixWorld(true);
-          const box = new THREE.Box3().setFromObject(model);
-          const size = new THREE.Vector3();
-          const center = new THREE.Vector3();
-          box.getSize(size);
-          box.getCenter(center);
-
-          const maxDim = Math.max(size.x, size.z, 0.001);
-          const normScale = 3.15 / maxDim;
-          model.scale.setScalar(normScale);
-          model.position.set(
-            -center.x * normScale,
-            -box.min.y * normScale + 0.04,
-            -center.z * normScale
-          );
-
-          carPivot.add(model);
-          glbLoaded = true;
-          fallbackSvg.style.display = 'none';
-
-          if (isVisible) {
-            carPivot.rotation.y = lastYaw;
-            renderer.render(scene, camera);
-          }
+          normalizeAndAttachModel(gltf.scene, carPivot, 3.15, false);
+          carLoaded = true;
+          syncActiveDisplay();
         },
         undefined,
         () => {
-          glbLoaded = false;
+          carLoaded = false;
+        }
+      );
+
+      loader.load(
+        SHIP_MODEL_URL,
+        (gltf) => {
+          if (isDisposed) return;
+          normalizeAndAttachModel(gltf.scene, shipPivot, 3.45, true);
+          shipLoaded = true;
+          syncActiveDisplay();
+        },
+        undefined,
+        () => {
+          shipLoaded = false;
         }
       );
     } catch {
@@ -398,22 +465,16 @@ export default function PathAnimator({
     }
 
     vehicleCtrlRef.current = {
-      showAt(lat, lon, yaw) {
+      showAt(lat, lon, yaw, mode = 'land') {
         if (isDisposed) return;
         lastYaw = yaw;
+        activeVehicleMode = mode === 'sea' ? 'sea' : 'land';
         carMarker.setLatLng([lat, lon]);
         if (!isVisible) {
           carMarker.addTo(map);
           isVisible = true;
         }
-        if (renderer && scene && camera) {
-          carPivot.rotation.y = yaw;
-          renderer.render(scene, camera);
-        }
-        if (!glbLoaded) {
-          const deg = (-yaw * 180) / Math.PI;
-          fallbackSvg.style.transform = `rotate(${deg}deg)`;
-        }
+        syncActiveDisplay();
       },
       hide() {
         if (isDisposed) return;
@@ -546,13 +607,22 @@ export default function PathAnimator({
         return;
       }
 
+      const segmentModes = Array.isArray(result.path_segment_modes)
+        ? result.path_segment_modes
+        : [];
       const driveDurationMs = computeDriveDurationMs(totalLengthM, animationSpeed);
       let driveStartTs = null;
       let lastHudTs = 0;
       let segIdx = 0;
       let currentYaw = computeSegmentYaw(pathCoords[0], pathCoords[1]) ?? 0;
+      const initialMode = segmentModes[0] || 'land';
 
-      vehicleCtrlRef.current?.showAt(pathCoords[0][0], pathCoords[0][1], currentYaw);
+      vehicleCtrlRef.current?.showAt(
+        pathCoords[0][0],
+        pathCoords[0][1],
+        currentYaw,
+        initialMode
+      );
       notify({
         phase: 'driving',
         visitedShown: totalVisited,
@@ -560,6 +630,7 @@ export default function PathAnimator({
         found: true,
         algorithm,
         carProgress: 0,
+        vehicleMode: initialMode,
       });
 
       const stepDrive = (ts) => {
@@ -591,7 +662,8 @@ export default function PathAnimator({
           currentYaw = lerpAngle(currentYaw, targetYaw, 0.24);
         }
 
-        vehicleCtrlRef.current?.showAt(lat, lon, currentYaw);
+        const currentSegMode = segmentModes[segIdx] || 'land';
+        vehicleCtrlRef.current?.showAt(lat, lon, currentYaw, currentSegMode);
 
         if (ts - lastHudTs >= 75 || progress >= 1) {
           lastHudTs = ts;
@@ -602,6 +674,7 @@ export default function PathAnimator({
             found: true,
             algorithm,
             carProgress: Math.round(progress * 100),
+            vehicleMode: currentSegMode,
           });
         }
 
@@ -611,7 +684,8 @@ export default function PathAnimator({
           const lastPt = pathCoords[pathCoords.length - 1];
           const prevPt = pathCoords[pathCoords.length - 2];
           const finalYaw = computeSegmentYaw(prevPt, lastPt) ?? currentYaw;
-          vehicleCtrlRef.current?.showAt(lastPt[0], lastPt[1], finalYaw);
+          const lastMode = segmentModes[segmentModes.length - 1] || 'land';
+          vehicleCtrlRef.current?.showAt(lastPt[0], lastPt[1], finalYaw, lastMode);
         }
       };
 
@@ -643,10 +717,12 @@ export default function PathAnimator({
         interactive: false,
       }).addTo(pathLayerGroup);
 
+      const algoColorPair =
+        ALGO_PATH_COLORS[String(algorithm || '').toLowerCase()] || ALGO_PATH_COLORS.astar;
       const coreLine = L.polyline([], {
         pane: OPTIMAL_PATH_PANE_NAME,
-        color: isDark ? '#3b82f6' : '#2563eb',
-        weight: 4.5,
+        color: isDark ? algoColorPair.dark : algoColorPair.light,
+        weight: 5,
         opacity: 1,
         lineCap: 'round',
         lineJoin: 'round',

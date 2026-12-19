@@ -4,13 +4,10 @@ import { ArrowLeft } from 'lucide-react';
 import MapCanvas from './map_view/MapCanvas';
 import ControlPanel from './ui_dashboard/ControlPanel';
 import LandingPage from './ui_dashboard/LandingPage';
-import MetricsTable from './ui_dashboard/MetricsTable';
-import PerformanceCharts from './ui_dashboard/PerformanceCharts';
 import {
   ALGORITHM_OPTIONS,
   MOCK_GRAPH,
   MOCK_SCENARIOS,
-  MOCK_SOLVE_RESPONSE,
   solveMockGraph,
 } from './ui_dashboard/mockData';
 
@@ -42,6 +39,7 @@ class MapErrorBoundary extends Component {
 }
 
 const DEFAULT_SCENARIO = MOCK_SCENARIOS[1]; // Skenario 2: Rute Jauh Berhalangan
+const ALL_SOLVE_ALGORITHMS = ['bfs', 'dfs', 'ucs', 'greedy', 'astar'];
 
 function canonicalEdgeKey(edge) {
   if (!edge) return '';
@@ -71,14 +69,17 @@ export default function App() {
   const [blockedEdges, setBlockedEdges] = useState(DEFAULT_SCENARIO.blockedEdges);
   const [animationSpeed, setAnimationSpeed] = useState(50);
 
-  const [solveResults, setSolveResults] = useState(() => ({
-    results: (MOCK_SOLVE_RESPONSE?.results || []).filter(
-      (r) => r.algorithm === 'astar'
-    ),
-  }));
-  const [activeAlgorithm, setActiveAlgorithm] = useState('astar');
-  const [replayToken, setReplayToken] = useState(1);
+  const [solveResults, setSolveResults] = useState([]);
+  const [activeAlgorithm, setActiveAlgorithm] = useState(null);
+  const [replayToken, setReplayToken] = useState(0);
   const [isSolving, setIsSolving] = useState(false);
+  const [theme, setTheme] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const param = new URLSearchParams(window.location.search).get('theme');
+      if (param === 'dark') return 'dark';
+    }
+    return 'light';
+  }); // 'light' | 'dark'
 
   // Cek ketersediaan backend (/api/graph & /api/health) saat inisialisasi
   useEffect(() => {
@@ -124,13 +125,25 @@ export default function App() {
     };
   }, []);
 
-  const handleToggleAlgorithm = useCallback((algoId) => {
-    setSelectedAlgorithms([algoId]);
-  }, []);
+  const handleToggleAlgorithm = useCallback(
+    (algoId) => {
+      setSelectedAlgorithms([algoId]);
+      const list = Array.isArray(solveResults)
+        ? solveResults
+        : solveResults?.results || [];
+      if (list.some((r) => String(r.algorithm || '').toLowerCase() === algoId)) {
+        setActiveAlgorithm(algoId);
+        setReplayToken((t) => t + 1);
+      }
+    },
+    [solveResults]
+  );
 
   const handleToggleTrafficEdge = useCallback((edge) => {
     const key = canonicalEdgeKey(edge);
     setActiveScenarioId(null);
+    setSolveResults([]);
+    setActiveAlgorithm(null);
     setTrafficEdges((prev) =>
       prev.some((e) => canonicalEdgeKey(e) === key)
         ? prev.filter((e) => canonicalEdgeKey(e) !== key)
@@ -143,6 +156,8 @@ export default function App() {
   const handleToggleBlockedEdge = useCallback((edge) => {
     const key = canonicalEdgeKey(edge);
     setActiveScenarioId(null);
+    setSolveResults([]);
+    setActiveAlgorithm(null);
     setBlockedEdges((prev) =>
       prev.some((e) => canonicalEdgeKey(e) === key)
         ? prev.filter((e) => canonicalEdgeKey(e) !== key)
@@ -156,34 +171,55 @@ export default function App() {
     async ({
       start = startNode,
       goal = goalNode,
-      algorithms = selectedAlgorithms,
+      focusedAlgorithm = selectedAlgorithms[0] || 'astar',
       traffic = trafficEdges,
       blocked = blockedEdges,
     }) => {
-      if (!start || !goal || algorithms.length === 0) return;
+      if (!start || !goal) return;
       setIsSolving(true);
       setStatusNotice(null);
 
       const pickPreferredAlgo = (resultsList) => {
         if (!Array.isArray(resultsList) || resultsList.length === 0) return null;
-        // Pertahankan algoritma yang dipilih pengguna (mis. saat "Bandingkan" semua)
-        const chosen = selectedAlgorithms[0];
-        if (chosen && resultsList.some((r) => r.algorithm === chosen)) return chosen;
-        if (algorithms.includes('astar')) return 'astar';
+        if (
+          focusedAlgorithm &&
+          resultsList.some(
+            (r) => String(r.algorithm || '').toLowerCase() === focusedAlgorithm
+          )
+        ) {
+          return focusedAlgorithm;
+        }
+        if (resultsList.some((r) => r.algorithm === 'astar')) return 'astar';
         return resultsList[0].algorithm;
       };
 
+      const resolveCoord = (nodeRef) => {
+        if (
+          typeof nodeRef === 'object' &&
+          Number.isFinite(Number(nodeRef?.lat)) &&
+          Number.isFinite(Number(nodeRef?.lon))
+        ) {
+          return { lat: Number(nodeRef.lat), lon: Number(nodeRef.lon) };
+        }
+        return graphData?.nodes?.[String(nodeRef)] || null;
+      };
+
+      const resolveRawId = (nodeRef) =>
+        typeof nodeRef === 'object'
+          ? String(nodeRef.id ?? nodeRef.node_id ?? '')
+          : nodeRef;
+
       if (backendStatus === 'live') {
         try {
-          const sCoord = graphData?.nodes?.[String(start)];
-          const gCoord = graphData?.nodes?.[String(goal)];
+          const sCoord = resolveCoord(start);
+          const gCoord = resolveCoord(goal);
 
           const primaryPayload =
             sCoord && gCoord
               ? {
                   start: { lat: sCoord.lat, lon: sCoord.lon },
                   goal: { lat: gCoord.lat, lon: gCoord.lon },
-                  algorithms,
+                  algorithms: ALL_SOLVE_ALGORITHMS,
                   traffic_overrides: traffic.map(([u, v]) => ({
                     u: String(u),
                     v: String(v),
@@ -192,9 +228,9 @@ export default function App() {
                   blocked_edges: blocked.map(([u, v]) => [String(u), String(v)]),
                 }
               : {
-                  start_node: Number(start) || start,
-                  goal_node: Number(goal) || goal,
-                  algorithms,
+                  start_node: Number(resolveRawId(start)) || resolveRawId(start),
+                  goal_node: Number(resolveRawId(goal)) || resolveRawId(goal),
+                  algorithms: ALL_SOLVE_ALGORITHMS,
                   traffic_edges: traffic,
                   blocked_edges: blocked,
                 };
@@ -211,9 +247,9 @@ export default function App() {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                start_node: Number(start) || start,
-                goal_node: Number(goal) || goal,
-                algorithms,
+                start_node: Number(resolveRawId(start)) || resolveRawId(start),
+                goal_node: Number(resolveRawId(goal)) || resolveRawId(goal),
+                algorithms: ALL_SOLVE_ALGORITHMS,
                 traffic_edges: traffic,
                 blocked_edges: blocked,
               }),
@@ -239,12 +275,12 @@ export default function App() {
         }
       }
 
-      // Simulasi lokal dengan mockData.js
+      // Simulasi lokal dengan mockData.js untuk ke-5 algoritma sekaligus
       const mockResponse = solveMockGraph({
         graph: graphData,
         startNode: start,
         goalNode: goal,
-        algorithms,
+        algorithms: ALL_SOLVE_ALGORITHMS,
         trafficEdges: traffic,
         blockedEdges: blocked,
       });
@@ -267,23 +303,18 @@ export default function App() {
 
   const handleSelectScenario = useCallback(
     (scenario) => {
-      const targetAlgorithms =
-        selectedAlgorithms.length > 0 ? [selectedAlgorithms[0]] : ['astar'];
+      const targetFocused = selectedAlgorithms[0] || 'astar';
       setActiveScenarioId(scenario.id);
       setStartNode(scenario.startNode);
       setGoalNode(scenario.goalNode);
       setTrafficEdges(scenario.trafficEdges);
       setBlockedEdges(scenario.blockedEdges);
-      setSelectedAlgorithms(targetAlgorithms);
-      executeSolve({
-        start: scenario.startNode,
-        goal: scenario.goalNode,
-        algorithms: targetAlgorithms,
-        traffic: scenario.trafficEdges,
-        blocked: scenario.blockedEdges,
-      });
+      setSelectedAlgorithms([targetFocused]);
+      setSolveResults([]);
+      setActiveAlgorithm(null);
+      setStatusNotice(null);
     },
-    [executeSolve, selectedAlgorithms]
+    [selectedAlgorithms]
   );
 
   // Jalankan kelima algoritma sekaligus; algoritma terpilih tetap menjadi yang dianimasikan
@@ -303,13 +334,13 @@ export default function App() {
   }, []);
 
   const handleSelectResultRow = useCallback((algoId) => {
+    setSelectedAlgorithms([algoId]);
     setActiveAlgorithm(algoId);
     setReplayToken((t) => t + 1);
   }, []);
 
   const handleEnterSimulator = useCallback(() => {
     setActiveView('simulator');
-    setReplayToken((t) => t + 1);
   }, []);
 
   const resultsList = Array.isArray(solveResults)
@@ -325,22 +356,48 @@ export default function App() {
     );
   }
 
+  const isDark = theme === 'dark';
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col lg:flex-row bg-slate-50 text-slate-900">
-      {/* Sidebar Kiri: Kontrol & Tabel Perbandingan Metrik */}
-      <aside className="w-full lg:w-[400px] xl:w-[430px] shrink-0 h-[46vh] lg:h-full border-b lg:border-b-0 lg:border-r border-slate-200 bg-white flex flex-col overflow-hidden z-20">
-        <header className="px-3.5 py-2 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0 bg-white">
+    <div
+      className={`h-screen w-screen overflow-hidden flex flex-col lg:flex-row transition-colors ${
+        isDark ? 'bg-zinc-950 text-zinc-100' : 'bg-slate-100 text-slate-900'
+      }`}
+    >
+      {/* Sidebar Kiri: Kontrol Simulasi & Metrik Perbandingan (UI Kartu Baru) */}
+      <aside
+        className={`w-full lg:w-[376px] xl:w-[396px] shrink-0 h-[48vh] lg:h-full border-b lg:border-b-0 lg:border-r flex flex-col overflow-hidden z-20 transition-colors ${
+          isDark
+            ? 'border-zinc-800 bg-zinc-950'
+            : 'border-slate-200 bg-slate-50/95'
+        }`}
+      >
+        <header
+          className={`px-3.5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 transition-colors ${
+            isDark
+              ? 'border-zinc-800 bg-zinc-900/95'
+              : 'border-slate-200/80 bg-white'
+          }`}
+        >
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setActiveView('landing')}
               title="Kembali ke Halaman Beranda"
-              className="w-7 h-7 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                isDark
+                  ? 'border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white'
+                  : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900'
+              }`}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
             </button>
 
-            <div className="w-7 h-7 rounded-md border border-slate-200 bg-slate-900 text-white flex items-center justify-center shrink-0">
+            <div
+              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                isDark ? 'bg-zinc-800 border border-zinc-700 text-white' : 'bg-slate-900 text-white'
+              }`}
+            >
               <svg className="w-4 h-4" viewBox="0 0 18 18" fill="none">
                 <circle cx="4" cy="14" r="2" fill="#10b981" />
                 <rect x="12" y="2.5" width="3.5" height="3.5" rx="0.8" fill="#ef4444" />
@@ -355,25 +412,39 @@ export default function App() {
             </div>
 
             <div className="min-w-0">
-              <h1 className="text-sm font-bold tracking-tight text-slate-900 truncate leading-none">
+              <h1
+                className={`text-sm font-bold tracking-tight truncate leading-none ${
+                  isDark ? 'text-white' : 'text-slate-900'
+                }`}
+              >
                 <span style={{ fontFamily: "'Poppins', sans-serif" }}>path</span>
                 <span
                   style={{ fontFamily: "'Symphony', cursive, serif" }}
-                  className="font-normal text-blue-600 text-[1.18em] ml-0.5"
+                  className={`font-normal text-[1.18em] ml-0.5 ${
+                    isDark ? 'text-sky-400' : 'text-blue-600'
+                  }`}
                 >
                   finder
                 </span>
               </h1>
-              <p className="text-[10px] text-slate-500 truncate mt-0.5">
-                Simulator Rute &amp; AI Search
+              <p
+                className={`text-[10px] truncate mt-0.5 ${
+                  isDark ? 'text-zinc-400' : 'text-slate-400'
+                }`}
+              >
+                Inspektor Simulasi Rute
               </p>
             </div>
           </div>
 
           <span
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-medium shrink-0 ${
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-medium shrink-0 ${
               backendStatus === 'live'
-                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                ? isDark
+                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800'
+                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : isDark
+                ? 'bg-zinc-800 text-zinc-300 border-zinc-700'
                 : 'bg-slate-100 text-slate-600 border-slate-200'
             }`}
           >
@@ -383,6 +454,8 @@ export default function App() {
                   ? 'bg-emerald-500'
                   : backendStatus === 'checking'
                   ? 'bg-amber-400 animate-pulse'
+                  : isDark
+                  ? 'bg-zinc-400'
                   : 'bg-slate-400'
               }`}
             />
@@ -397,12 +470,22 @@ export default function App() {
         </header>
 
         {statusNotice && (
-          <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-800 shrink-0">
+          <div
+            className={`px-3.5 py-1.5 border-b text-[11px] shrink-0 ${
+              isDark
+                ? 'bg-amber-950/60 border-amber-900 text-amber-300'
+                : 'bg-amber-50 border-amber-200 text-amber-800'
+            }`}
+          >
             {statusNotice}
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto tactical-scroll divide-y divide-slate-100">
+        <div
+          className={`flex-1 overflow-y-auto tactical-scroll ${
+            isDark ? 'tactical-scroll-dark' : ''
+          }`}
+        >
           <ControlPanel
             graphData={graphData}
             startNode={startNode}
@@ -426,12 +509,10 @@ export default function App() {
             onCompareAll={handleCompareAll}
             onReset={handleReset}
             isSolving={isSolving}
-          />
-
-          <MetricsTable
             results={resultsList}
             activeAlgorithm={activeAlgorithm}
-            onSelectAlgorithm={handleSelectResultRow}
+            onSelectResultRow={handleSelectResultRow}
+            isDark={isDark}
           />
 
           <PerformanceCharts
@@ -442,7 +523,7 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Viewport Peta Penuh */}
+      {/* Viewport Peta Kanan */}
       <main className="flex-1 min-w-0 min-h-0 relative">
         <div className="absolute inset-0">
           <MapErrorBoundary>
@@ -450,13 +531,17 @@ export default function App() {
               graphData={graphData}
               startNode={startNode}
               goalNode={goalNode}
-              onSelectStart={(nodeId) => {
+              onSelectStart={(nodeSelection) => {
                 setActiveScenarioId(null);
-                setStartNode(nodeId);
+                setStartNode(nodeSelection);
+                setSolveResults([]);
+                setActiveAlgorithm(null);
               }}
-              onSelectGoal={(nodeId) => {
+              onSelectGoal={(nodeSelection) => {
                 setActiveScenarioId(null);
-                setGoalNode(nodeId);
+                setGoalNode(nodeSelection);
+                setSolveResults([]);
+                setActiveAlgorithm(null);
               }}
               interactionMode={interactionMode}
               trafficEdges={trafficEdges}
@@ -465,8 +550,15 @@ export default function App() {
               onToggleBlockedEdge={handleToggleBlockedEdge}
               solveResults={solveResults}
               activeAlgorithm={activeAlgorithm}
+              onSelectAlgorithm={handleSelectResultRow}
               animationSpeed={animationSpeed}
               replayToken={replayToken}
+              hudTopLeftOffset={12}
+              hudRightInset={12}
+              hudBottomLeftOffset={12}
+              defaultLegendExpanded={true}
+              theme={theme}
+              onChangeTheme={setTheme}
             />
           </MapErrorBoundary>
         </div>

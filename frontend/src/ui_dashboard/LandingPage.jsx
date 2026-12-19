@@ -61,8 +61,8 @@ export default function LandingPage({ onEnterSimulator }) {
           </h1>
 
           <p className="text-base sm:text-xl lg:text-[22px] text-slate-200 leading-relaxed max-w-2xl">
-            Sistem pencarian rute optimal berbasis web pada jaringan jalan nyata Kota
-            Bandung menggunakan{' '}
+            Sistem pencarian rute optimal berbasis web pada jaringan koridor jalan &amp;
+            rute antarpulau Seluruh Indonesia menggunakan{' '}
             <span className="font-semibold text-white">
               BFS, DFS, UCS, Greedy Best-First, dan A*
             </span>
